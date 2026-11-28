@@ -988,6 +988,8 @@ h3.sect { margin: 0; font-size: 0.78rem; text-transform: uppercase; letter-spaci
     let res;
     try { res = await fetch((Net.helper ? Net.base + '/__packshift/cf' : 'https://api.curseforge.com') + path, isGet ? { method: 'GET', headers } : { method: 'POST', headers, body: JSON.stringify(body) }); }
     catch (e) { throw new Error(LEAN ? noCf() : (Net.helper ? 'Could not reach CurseForge.' : 'The browser blocked the request to CurseForge. Run the helper or add a relay in Relay settings.')); }
+    // CurseForge can refuse a GET lookup while the same key works for POST, so a refused GET never marks the key as dead.
+    if (!key && res.status === 502 && Net.helper && isGet) throw Object.assign(new Error('CurseForge refused this lookup.'), { status: 502, refused: true });
     if (!key && res.status === 502 && Net.helper) { Net.cfStatus = 'rejected'; Net.relayKey = false; paintHelpers(); throw new Error(noCf()); }
     // A refused GET is the relay (or CurseForge) not allowing that kind of lookup, not a bad key: the key already worked for POST lookups.
     if (isGet && (res.status === 401 || res.status === 403 || res.status === 404 || res.status === 405)) throw Object.assign(new Error('This lookup was refused (HTTP ' + res.status + ').'), { status: res.status, refused: true });
@@ -1227,17 +1229,40 @@ h3.sect { margin: 0; font-size: 0.78rem; text-transform: uppercase; letter-spaci
     if (/^[a-z0-9][a-z0-9-]*$/i.test(t)) return { slug: t.toLowerCase() };
     return null;
   }
+  // Turning a page link into a pack: first the CurseForge API search, then the curseforge.com site itself through the relay.
+  // Any ID found on the site is checked against the API (slug and modpack class must match), so a wrong guess is never used.
   async function cfProjectBySlug(slugTxt) {
-    let hits;
-    try { hits = await cfApi('/v1/mods/search?gameId=' + CF_GAME + '&classId=' + CF_MODPACKS + '&slug=' + encodeURIComponent(slugTxt)); }
-    catch (e) {
-      if (e.status) throw new Error('This site cannot look a pack up from its page link yet' + (e.refused ? '' : ' (' + describeError(e) + ')') + '. Paste the pack\'s Project ID instead. It is on the pack\'s CurseForge page, in the About Project box on the right. A link to one of the pack\'s files (ending in /files/ and a number) also works.');
-      throw e;
+    let apiErr = null;
+    try {
+      const hits = await cfApi('/v1/mods/search?gameId=' + CF_GAME + '&classId=' + CF_MODPACKS + '&slug=' + encodeURIComponent(slugTxt));
+      const hit = hits.find((m) => String(m.slug).toLowerCase() === slugTxt);
+      if (hit) return hit;
+    } catch (e) {
+      if (e instanceof Cancelled || !e.status) throw e;
+      apiErr = e;
     }
-    const hit = hits.find((m) => String(m.slug).toLowerCase() === slugTxt) || null;
-    if (!hit) throw new Error('No CurseForge modpack is called "' + slugTxt + '". Check the link, or paste the pack\'s Project ID.');
-    return hit;
+    const viaSite = await cfSlugViaSite(slugTxt);
+    if (viaSite) return viaSite;
+    if (apiErr) throw new Error('Could not find this pack from its page link. Paste the pack\'s Project ID instead. It is on the pack\'s CurseForge page, in the About Project box on the right. A link to one of the pack\'s files (ending in /files/ and a number) also works.');
+    throw new Error('No CurseForge modpack is called "' + slugTxt + '". Check the link, or paste the pack\'s Project ID.');
   }
+  async function cfSlugViaSite(slugTxt) {
+    if (!Net.helper) return null;
+    const grab = async (u) => { try { const r = await fetch(proxied(u)); return r.ok ? await r.text() : ''; } catch (e) { return ''; } };
+    const cands = [];
+    const add = (n) => { n = +n; if (n > 0 && !cands.includes(n)) cands.push(n); };
+    const j = await grab('https://www.curseforge.com/api/v1/mods/search?gameId=' + CF_GAME + '&classId=' + CF_MODPACKS + '&filterText=' + encodeURIComponent(slugTxt.replace(/-/g, ' ')) + '&pageSize=50');
+    try { (JSON.parse(j).data || []).forEach((m) => { if (String(m.slug).toLowerCase() === slugTxt) add(m.id); }); } catch (e) { /* not JSON: the site blocked it */ }
+    if (!cands.length) {
+      const html = await grab('https://www.curseforge.com/minecraft/modpacks/' + encodeURIComponent(slugTxt));
+      [/"projectId"\s*:\s*"?(\d{3,10})/g, /Project ID[\s\S]{0,200}?(\d{3,10})/g, /data-project-id="(\d{3,10})"/g, /"id"\s*:\s*(\d{3,10})\s*,\s*"(?:gameId|name|slug|classId)"/g, /\/projects\/(\d{3,10})/g]
+        .forEach((re) => { let m; while ((m = re.exec(html)) && cands.length < 40) add(m[1]); });
+    }
+    if (!cands.length) return null;
+    const list = await cfApi('/v1/mods', { modIds: cands.slice(0, 40) });
+    return list.find((m) => String(m.slug).toLowerCase() === slugTxt && (!m.classId || m.classId === CF_MODPACKS)) || null;
+  }
+
   function cfPackFileLabel(f) {
     const mc = (f.gameVersions || []).filter((v) => /^\d+\.\d+/.test(v)).sort().reverse()[0];
     const rel = { 2: 'beta', 3: 'alpha' }[f.releaseType];
