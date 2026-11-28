@@ -128,6 +128,9 @@ h3.sect { margin: 0; font-size: 0.78rem; text-transform: uppercase; letter-spaci
 .helper { font-family: var(--mono); font-size: 0.82rem; }
 .helper.on { color: var(--ok); }
 .helper.off { color: var(--warn); }
+.linkrow { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+.linkrow .field { flex: 1 1 260px; }
+.linkrow .btn { padding-block: 9px; }
 
 .actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .btn {
@@ -208,7 +211,7 @@ h3.sect { margin: 0; font-size: 0.78rem; text-transform: uppercase; letter-spaci
     <p class="lede">Packshift converts modpacks between CurseForge, Modrinth and plain zip files. A CurseForge export only holds a manifest, a mod list and your overrides, so Packshift downloads every mod and builds a complete pack for you. Everything is read and built in this page. Only mod downloads and lookups go online.</p>
     <ul class="about">
       <li><b>.mrpack → .zip</b><span>Unpack a Modrinth pack with every mod and config inside.</span></li>
-      <li><b>CurseForge → .zip</b><span>Turn a manifest-only export into a full, ready-to-run zip.</span></li>
+      <li><b>CurseForge → .zip</b><span>Paste a modpack link or drop a manifest-only export, and get a full, ready-to-run zip.</span></li>
       <li><b>.zip → .mrpack</b><span>Package an instance or CurseForge pack for Modrinth.</span></li>
       <li><b>Modrinth ID → .mrpack / .zip</b><span>Type the ID or slug of a modpack or mods, then get an .mrpack or a full zip with every file inside.</span></li>
       <li><b>Inspect a pack</b><span>Look inside any pack and spot mods for the wrong version or loader.</span></li>
@@ -239,6 +242,16 @@ h3.sect { margin: 0; font-size: 0.78rem; text-transform: uppercase; letter-spaci
   <main>
     <!-- to .zip (shared by the .mrpack → .zip and CurseForge → .zip tabs) -->
     <section class="panel" id="panel-a" role="tabpanel" aria-labelledby="tab-a">
+      <div class="card" id="a-link" hidden>
+        <h3 class="sect">From a CurseForge link</h3>
+        <p class="muted">Paste the link to a modpack on curseforge.com, a link to one of its files, or its Project ID (shown on the pack's page under About Project). Packshift fetches the pack and lists its mods. Then press the build button below to download everything into one zip.</p>
+        <div class="linkrow">
+          <div class="field"><label for="a-url">Modpack link or Project ID</label><input type="text" id="a-url" placeholder="https://www.curseforge.com/minecraft/modpacks/all-the-mods-9" autocomplete="off" spellcheck="false" inputmode="url"></div>
+          <button type="button" class="btn ghost" id="a-fetch">Get mod list</button>
+        </div>
+        <div class="field" id="a-linkver-wrap" hidden><label for="a-linkver">Pack version</label><select id="a-linkver"></select></div>
+        <div id="a-linkmsg" class="msg info" aria-live="polite" hidden></div>
+      </div>
       <label class="drop" id="a-drop" for="a-file">
         <input type="file" id="a-file" accept=".mrpack,.zip">
         <strong id="a-drop-title">Drop a .mrpack here</strong>
@@ -963,18 +976,21 @@ h3.sect { margin: 0; font-size: 0.78rem; text-transform: uppercase; letter-spaci
     detectHelper().then(() => resolveA());
   });
 
+  // With a body this POSTs; without one it is a GET (used for the slug search and a pack's file list).
   async function cfApi(path, body) {
     const key = S.key.trim();
     if (!key && !(Net.helper && Net.relayKey)) throw new Error(LEAN ? noCf() : 'Enter your CurseForge API key first.');
     if (key && !/^[\x21-\x7e]+$/.test(key)) throw new Error('The CurseForge API key has characters that are not allowed. Paste it again.');
-    const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+    const isGet = body === undefined;
+    const headers = { Accept: 'application/json' };
+    if (!isGet) headers['Content-Type'] = 'application/json';
     if (key) headers[Net.helper ? 'x-cf-key' : 'x-api-key'] = key;
     let res;
-    try { res = await fetch((Net.helper ? Net.base + '/__packshift/cf' : 'https://api.curseforge.com') + path, { method: 'POST', headers, body: JSON.stringify(body) }); }
+    try { res = await fetch((Net.helper ? Net.base + '/__packshift/cf' : 'https://api.curseforge.com') + path, isGet ? { method: 'GET', headers } : { method: 'POST', headers, body: JSON.stringify(body) }); }
     catch (e) { throw new Error(LEAN ? noCf() : (Net.helper ? 'Could not reach CurseForge.' : 'The browser blocked the request to CurseForge. Run the helper or add a relay in Relay settings.')); }
     if (!key && res.status === 502 && Net.helper) { Net.cfStatus = 'rejected'; Net.relayKey = false; paintHelpers(); throw new Error(noCf()); }
     if (res.status === 401 || res.status === 403) throw new Error(LEAN ? 'CurseForge rejected the API key.' : 'CurseForge rejected the API key.');
-    if (!res.ok) throw new Error('CurseForge answered with HTTP ' + res.status + '.');
+    if (!res.ok) throw Object.assign(new Error('CurseForge answered with HTTP ' + res.status + '.'), { status: res.status });
     return (await res.json()).data || [];
   }
   const CF_FOLDER = { 6: 'mods', 12: 'resourcepacks', 6552: 'shaderpacks', 6945: 'datapacks' };
@@ -1161,6 +1177,7 @@ h3.sect { margin: 0; font-size: 0.78rem; text-transform: uppercase; letter-spaci
     $('#a-drop-sub').textContent = v === 'cf'
       ? 'the .zip from CurseForge (manifest.json, overrides, modlist.html). Every mod is downloaded and added, so you get a full zip.'
       : 'or click to choose a file. The mods are downloaded and added to the zip.';
+    $('#a-link').hidden = v !== 'cf';
     if (curMode === 'a' || curMode === 'e') paintMode(v === 'cf' ? 'e' : 'a');
   }
   function resetA() {
@@ -1170,17 +1187,148 @@ h3.sect { margin: 0; font-size: 0.78rem; text-transform: uppercase; letter-spaci
     $('#a-side').value = 'all';
   }
 
-  wireDrop($('#a-drop'), $('#a-file'), async (file) => {
+  // A dropped file and a pack fetched from a CurseForge link both come through here, so the filters and build work the same.
+  async function loadFileA(file) {
     const st = S.a;
-    if (st.busy) return;
+    if (st.busy) return false;
     resetA();
     let src;
-    try { src = await readSource(file); } catch (e) { return showMsg('#a-error', describeError(e), 'err'); }
-    if (src.kind === 'instance') return showMsg('#a-error', 'This zip has no modrinth.index.json or CurseForge manifest.json, so it is already a plain instance zip. Use the .zip → .mrpack tab to make an .mrpack from it.', 'err');
+    try { src = await readSource(file); } catch (e) { showMsg('#a-error', describeError(e), 'err'); return false; }
+    if (src.kind === 'instance') { showMsg('#a-error', 'This zip has no modrinth.index.json or CurseForge manifest.json, so it is already a plain instance zip. Use the .zip → .mrpack tab to make an .mrpack from it.', 'err'); return false; }
     setSrcA(src.kind === 'cf' ? 'cf' : 'mr');     // follow what the file really is, and switch to the matching tab
     st.src = src;
     renderA();
     if (src.kind === 'cf') resolveA();
+    return true;
+  }
+  wireDrop($('#a-drop'), $('#a-file'), (file) => { linkCancel(); hide('#a-linkmsg'); loadFileA(file); });
+
+  // ------------------------------------------------------------------ CurseForge link → pack zip
+  const CF_GAME = 432, CF_MODPACKS = 4471;
+  // Understands curseforge.com modpack links (with or without /files/<id>), /projects/<id> links, a bare Project ID or a bare slug.
+  function parseCfLink(text) {
+    const t = String(text || '').trim();
+    if (!t) return null;
+    if (/^\d+$/.test(t)) return { projectId: +t };
+    let u = null;
+    try { u = new URL(/^[a-z]+:\/\//i.test(t) ? t : 'https://' + t); } catch (e) { u = null; }
+    if (u && /(^|\.)curseforge\.com$/i.test(u.hostname)) {
+      const p = u.pathname.split('/').filter(Boolean).map((s) => decodeURIComponent(s));
+      const out = {};
+      const fi = p.findIndex((s) => s === 'files' || s === 'download');
+      if (fi > 0 && /^\d+$/.test(p[fi + 1] || '')) out.fileId = +p[fi + 1];
+      if (p[0] === 'projects' && /^\d+$/.test(p[1] || '')) out.projectId = +p[1];
+      else if (p[0] === 'minecraft' && p[2]) { out.section = p[1]; out.slug = p[2].toLowerCase(); }
+      else if (p[0] && p[0] !== 'minecraft' && p[0] !== 'projects' && /^[a-z0-9-]+$/i.test(p[0]) && !p[1]) out.slug = p[0].toLowerCase();
+      return out.projectId || out.slug || out.fileId ? out : null;
+    }
+    if (/^[a-z0-9][a-z0-9-]*$/i.test(t)) return { slug: t.toLowerCase() };
+    return null;
+  }
+  async function cfProjectBySlug(slugTxt) {
+    let hits;
+    try { hits = await cfApi('/v1/mods/search?gameId=' + CF_GAME + '&classId=' + CF_MODPACKS + '&slug=' + encodeURIComponent(slugTxt)); }
+    catch (e) {
+      if (e.status) throw new Error('Could not look up "' + slugTxt + '" by name (' + describeError(e) + ') Paste the pack\'s Project ID instead. It is shown on the pack\'s CurseForge page under About Project.');
+      throw e;
+    }
+    const hit = hits.find((m) => String(m.slug).toLowerCase() === slugTxt) || null;
+    if (!hit) throw new Error('No CurseForge modpack is called "' + slugTxt + '". Check the link, or paste the pack\'s Project ID.');
+    return hit;
+  }
+  function cfPackFileLabel(f) {
+    const mc = (f.gameVersions || []).filter((v) => /^\d+\.\d+/.test(v)).sort().reverse()[0];
+    const rel = { 2: 'beta', 3: 'alpha' }[f.releaseType];
+    return (f.displayName || f.fileName) + (mc ? '  ·  MC ' + mc : '') + (rel ? '  ·  ' + rel : '') + (f.fileDate ? '  ·  ' + String(f.fileDate).slice(0, 10) : '');
+  }
+  const isPackZip = (f) => f && !f.isServerPack && /\.zip$/i.test(f.fileName || '');
+
+  const Link = { tok: 0, ctl: null, files: [], project: null };
+  function linkCancel() { Link.tok++; if (Link.ctl) { Link.ctl.cancel(); Link.ctl = null; } $('#a-fetch').disabled = false; $('#a-linkver').disabled = false; }
+  function linkMsg(text, kind) { showMsg('#a-linkmsg', text, kind || 'info'); }
+
+  async function fetchCfLink() {
+    if (S.a.busy) return linkMsg('Wait for the current build to finish, or cancel it first.', 'warn');
+    const want = parseCfLink($('#a-url').value);
+    if (!want) return linkMsg('That does not look like a CurseForge modpack link or Project ID. Example: https://www.curseforge.com/minecraft/modpacks/all-the-mods-9', 'err');
+    if (want.section && want.section !== 'modpacks') return linkMsg('That link is to a single ' + (want.section === 'mc-mods' ? 'mod' : 'project') + ', not a modpack. Paste the link to a modpack page instead.', 'err');
+    linkCancel();
+    const tok = Link.tok;
+    $('#a-fetch').disabled = true;
+    hide('#a-error');
+    $('#a-linkver-wrap').hidden = true;
+    try {
+      linkMsg('Looking up the modpack on CurseForge…');
+      await helperReady;
+      let pickFile = null, project = null;
+      if (want.fileId) {
+        pickFile = (await cfApi('/v1/mods/files', { fileIds: [want.fileId] }))[0] || null;
+        if (!pickFile) throw new Error('CurseForge has no file ' + want.fileId + '.');
+        want.projectId = pickFile.modId;
+      }
+      if (!want.projectId) project = await cfProjectBySlug(want.slug);
+      else project = (await cfApi('/v1/mods', { modIds: [want.projectId] }))[0] || null;
+      if (tok !== Link.tok) return;
+      if (!project) throw new Error('CurseForge has no project with ID ' + want.projectId + '.');
+      if (project.classId && project.classId !== CF_MODPACKS) throw new Error('"' + project.name + '" is not a modpack on CurseForge. Paste the link to a modpack page instead.');
+
+      // The full version list is a GET request. If the relay only passes POST, the few newest files CurseForge sends with the project are used.
+      let files = [];
+      try { files = await cfApi('/v1/mods/' + project.id + '/files?pageSize=50'); } catch (e) { if (e instanceof Cancelled) throw e; files = []; }
+      if (tok !== Link.tok) return;
+      if (!files.length) files = project.latestFiles || [];
+      files = files.filter(isPackZip);
+      if (pickFile && isPackZip(pickFile) && !files.some((f) => f.id === pickFile.id)) files.unshift(pickFile);
+      const seen = new Set(); files = files.filter((f) => !seen.has(f.id) && seen.add(f.id));
+      files.sort((a, b) => String(b.fileDate).localeCompare(String(a.fileDate)));
+      if (!files.length) throw new Error('"' + project.name + '" has no pack file that can be downloaded.');
+      Link.files = files; Link.project = project;
+
+      const sel = $('#a-linkver'); sel.textContent = '';
+      files.forEach((f, i) => { const o = el('option', '', (i === 0 ? 'Latest: ' : '') + cfPackFileLabel(f)); o.value = String(f.id); sel.appendChild(o); });
+      const start = pickFile && files.some((f) => f.id === pickFile.id) ? pickFile.id : (files.find((f) => f.id === project.mainFileId && f.releaseType === 1) || files[0]).id;
+      sel.value = String(start);
+      $('#a-linkver-wrap').hidden = files.length < 2;
+      await downloadCfPackFile(files.find((f) => f.id === start), project, tok);
+    } catch (e) {
+      if (tok !== Link.tok || e instanceof Cancelled) return;
+      linkMsg(describeError(e), 'err');
+    } finally { if (tok === Link.tok) $('#a-fetch').disabled = false; }
+  }
+  async function downloadCfPackFile(f, project, tok) {
+    const dir = Math.floor(f.id / 1000), rest = f.id % 1000, enc = encodeURIComponent(f.fileName);
+    const urls = [...new Set([f.downloadUrl, 'https://edge.forgecdn.net/files/' + dir + '/' + rest + '/' + enc, 'https://mediafilez.forgecdn.net/files/' + dir + '/' + rest + '/' + enc].filter(Boolean))];
+    const sha1 = (f.hashes || []).find((h) => h.algo === 1);
+    Link.ctl = newCtl();
+    const ctl = Link.ctl;
+    $('#a-linkver').disabled = true;
+    let got = 0;
+    const name = (project && project.name) || f.displayName || f.fileName;
+    linkMsg('Downloading ' + name + ' (' + fmtBytes(f.fileLength || 0) + ')…');
+    const prevOnBytes = Net.onBytes;
+    Net.onBytes = (d) => { got += d; if (tok === Link.tok) linkMsg('Downloading ' + name + '… ' + fmtBytes(Math.max(got, 0)) + (f.fileLength ? ' of ' + fmtBytes(f.fileLength) : '')); };
+    let u8;
+    try {
+      u8 = await getBytes(urls, ctl, async (b) => { if (sha1 && (await digest('SHA-1', b)) !== String(sha1.value).toLowerCase()) throw new Error('checksum mismatch'); });
+    } finally { Net.onBytes = prevOnBytes; if (Link.ctl === ctl) Link.ctl = null; $('#a-linkver').disabled = false; }
+    if (tok !== Link.tok) return;
+    const file = new File([u8], String(f.fileName).replace(/[\\/]/g, '_'), { type: 'application/zip', lastModified: Date.parse(f.fileDate) || Date.now() });
+    const ok = await loadFileA(file);
+    if (tok !== Link.tok) return;
+    if (ok && S.a.src && S.a.src.kind === 'cf') linkMsg('Loaded ' + name + ' · ' + (f.displayName || f.fileName) + '. Choose the side and kinds of files below, then press "Download mods and build zip".', 'ok');
+    else if (ok) linkMsg('That file is not a CurseForge pack, so it was opened as a Modrinth pack.', 'warn');
+    else linkMsg('The pack file downloaded, but it could not be read. See the message below.', 'err');
+  }
+  $('#a-fetch').addEventListener('click', fetchCfLink);
+  $('#a-url').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); fetchCfLink(); } });
+  $('#a-linkver').addEventListener('change', async () => {
+    if (S.a.busy) return linkMsg('Wait for the current build to finish, or cancel it first.', 'warn');
+    const f = Link.files.find((x) => String(x.id) === $('#a-linkver').value);
+    if (!f) return;
+    linkCancel();
+    const tok = Link.tok;
+    try { await downloadCfPackFile(f, Link.project, tok); }
+    catch (e) { if (tok === Link.tok && !(e instanceof Cancelled)) linkMsg(describeError(e), 'err'); }
   });
 
   function paintListA() {
